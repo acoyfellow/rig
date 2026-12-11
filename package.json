@@ -1,0 +1,1 @@
+{"bin":{"rig":"bin/rig.mjs"},"description":"Your personal agent operating environment. Stack tokens into hammers; every run leaves proof.","license":"MIT","name":"rig","scripts":{"test":"node --test test/rig.test.mjs"},"type":"module","version":"0.0.1"}
