@@ -37,7 +37,7 @@ const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 
 // transport is injectable for unit tests (labeled fake); live runs build a
 // real Spore MCP transport from the box name.
-export async function rigRun({ name, gate, budgetTokens = 0, box = null, transport = null }) {
+export async function rigRun({ name, gate, budgetTokens = 0, box = null, transport = null, modelRequested = false }) {
   const id = identity();
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
@@ -50,7 +50,7 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
   let cleanupVerified = null;
   let error = null;
 
-  if (guard.decision === 'allow') {
+  if (guard.decision === 'allow' && !modelRequested) {
     if (box || transport) {
       const spore = transport || createSporeTransport({ box });
       try {
@@ -91,6 +91,7 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
       && (!(box || transport) || cleanupVerified === true),
     outputHash: sha256(output),
     cleanupVerified,
+    ...(modelRequested ? { modelStatus: guard.decision === 'allow' ? 'provider-not-configured' : 'input-denied', modelCalled: false, inputTokens: 0, outputTokens: 0, costUsd: 0, proposalHash: null, checkerExecuted: false } : {}),
     budgetTokens, costTokens: 0,
     startedAt, durationMs: Date.now() - t0,
   };
@@ -101,6 +102,7 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
   writeFileSync(receiptPath, JSON.stringify(receipt, null, 2));
   appendFileSync(join(rigDir(), 'ledger.jsonl'), JSON.stringify({
     runId, name, box: receipt.box, passed: receipt.passed, guard: guard.decision,
+    ...(modelRequested ? { modelStatus: receipt.modelStatus, modelCalled: false, inputTokens: 0, outputTokens: 0, costUsd: 0 } : {}),
     guardSource: guard.source, costTokens: 0, budgetTokens,
     durationMs: receipt.durationMs, startedAt,
   }) + '\n');
@@ -126,6 +128,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       gate: flag('gate') || 'true',
       budgetTokens: Number(flag('budget-tokens') || 0),
       box: flag('box') || null,
+      modelRequested: rest.includes('--model'),
     });
     console.log(JSON.stringify({ ...receipt, receiptPath }, null, 2));
     process.exit(receipt.passed ? 0 : 1);
