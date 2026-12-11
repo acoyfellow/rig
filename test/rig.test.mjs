@@ -181,3 +181,23 @@ test('rig floor blocks find -delete, interpreter -c, and /workspace moves', () =
     assert.equal(guardCheck(gate).decision, 'block', gate);
   }
 });
+
+test('mkdir created but response lost: cleanup still attempted', async () => {
+  const calls = [];
+  const transport = {
+    box: 'fake-box',
+    async initialize() { return {}; },
+    async exec(cmd) {
+      calls.push(cmd);
+      if (cmd.startsWith('mkdir -p')) throw new Error('response lost after create');
+      if (cmd.startsWith('rm -rf .rig-run-')) return { exitCode: 0, output: '' };
+      if (cmd.startsWith('test ! -e')) return { exitCode: 0, output: 'RIG_CLEANUP_OK\n' };
+      return { exitCode: 0, output: '' };
+    },
+  };
+  const { receipt } = await rigRun({ name: 'box-mkdir-lost', gate: 'echo hello', transport });
+  assert.equal(receipt.passed, false);
+  assert.match(receipt.error, /response lost/);
+  assert.equal(receipt.cleanupVerified, true);
+  assert.ok(calls.some((c) => c.startsWith('rm -rf .rig-run-')));
+});

@@ -79,9 +79,12 @@ export async function runGateInBox(transport, { runId, gate }) {
   let created = false;
   try {
     await transport.initialize();
+    // Mark cleanup necessary before dispatching mkdir: the directory may
+    // be created even if the response is lost. A failed initialize sends
+    // no mkdir, so it stays cleanup-free.
+    created = true;
     const mk = await transport.exec(`mkdir -p ${dirName}`, { timeoutMs: 15_000 });
     if (mk.exitCode !== 0) throw new Error(`spore box mkdir failed: ${mk.output || 'no output'}`);
-    created = true;
     res = await transport.exec(gate, { cwd: boxDir, timeoutMs: 15_000 });
     if (res.isError || res.exitCode === null) {
       error = `spore exec returned no usable exit code: ${res.output || 'empty result'}`;
