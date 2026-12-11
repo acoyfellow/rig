@@ -112,3 +112,72 @@ test('parseExecResult reads Spore JSON payload shape', () => {
   assert.equal(parsed.exitCode, 0);
   assert.equal(parsed.output, 'hi\n');
 });
+
+test('parseExecResult fails closed on missing/malformed/error results', () => {
+  for (const bad of [undefined, null, {}, { isError: true, content: [{ type: 'text', text: 'boom' }] },
+    { content: [{ type: 'text', text: 'not json' }] },
+    { content: [{ type: 'text', text: JSON.stringify({ stdout: 'hi' }) }] }]) {
+    const parsed = parseExecResult(bad);
+    assert.equal(parsed.exitCode, null);
+    assert.equal(parsed.isError, true);
+  }
+});
+
+test('box exec throwing after mkdir: cleanup attempted, receipt emitted, not passed', async () => {
+  const calls = [];
+  const transport = {
+    box: 'fake-box',
+    async initialize() { return {}; },
+    async exec(cmd) {
+      calls.push(cmd);
+      if (cmd.startsWith('mkdir -p')) return { exitCode: 0, output: '' };
+      if (cmd.startsWith('rm -rf .rig-run-')) return { exitCode: 0, output: '' };
+      if (cmd.startsWith('test ! -e')) return { exitCode: 0, output: 'RIG_CLEANUP_OK\n' };
+      throw new Error('transport exploded');
+    },
+  };
+  const { receipt } = await rigRun({ name: 'box-throw', gate: 'echo hello', transport });
+  assert.equal(receipt.passed, false);
+  assert.match(receipt.error, /transport exploded/);
+  assert.equal(receipt.cleanupVerified, true);
+  assert.ok(calls.some((c) => c.startsWith('rm -rf .rig-run-')));
+  assert.equal(verifyReceipt(receipt), true);
+});
+
+test('unverified cleanup flips a passing gate to not passed', async () => {
+  const transport = {
+    box: 'fake-box',
+    async initialize() { return {}; },
+    async exec(cmd) {
+      if (cmd.startsWith('mkdir -p')) return { exitCode: 0, output: '' };
+      if (cmd.startsWith('rm -rf .rig-run-')) return { exitCode: 0, output: '' };
+      if (cmd.startsWith('test ! -e')) return { exitCode: 1, output: '' };
+      return { exitCode: 0, output: 'gate-output\n' };
+    },
+  };
+  const { receipt } = await rigRun({ name: 'box-dirty', gate: 'echo hello', transport });
+  assert.equal(receipt.exitCode, 0);
+  assert.equal(receipt.cleanupVerified, false);
+  assert.equal(receipt.passed, false);
+});
+
+test('receipt re-signed with a foreign key is rejected when key is pinned', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { receipt } = await rigRun({ name: 'pin', gate: 'true' });
+  const { signature, publicKeyPem, ...body } = receipt;
+  body.passed = false;
+  const kp = generateKeyPairSync('ed25519');
+  const forged = {
+    ...body,
+    publicKeyPem: kp.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    signature: sign(null, Buffer.from(JSON.stringify(body, Object.keys(body).sort())), kp.privateKey).toString('base64'),
+  };
+  assert.equal(verifyReceipt(forged, publicKeyPem), false);
+  assert.equal(verifyReceipt(receipt, publicKeyPem), true);
+});
+
+test('rig floor blocks find -delete, interpreter -c, and /workspace moves', () => {
+  for (const gate of ['find /workspace -delete', 'sh -c id', 'python3 -c pass', 'mv /workspace /tmp/x', 'chmod -R 777 /workspace']) {
+    assert.equal(guardCheck(gate).decision, 'block', gate);
+  }
+});

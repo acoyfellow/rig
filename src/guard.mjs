@@ -21,6 +21,9 @@ const RIG_DENYLIST = [
   /:\(\)\s*\{/,
   /\bmkfs\b/,
   /\bdd\b[^;]*\bof=\/dev\//,
+  /\bfind\b[^;]*\s-delete\b/,
+  /\b(sh|bash|zsh|python3?|node|perl|ruby)\s+(-c|-e)\b/,
+  /\b(mv|chmod|chown)\b[^;]*\s\/workspace(\s|\/|$)/,
 ];
 
 let cachedGuard = null;

@@ -47,36 +47,67 @@ export function createSporeTransport({ box, base = SPORE_BASE, fetchFn = fetch }
 // Spore exec returns MCP content blocks; the payload is JSON text with
 // exit code and output fields. Parse defensively across shapes.
 export function parseExecResult(result) {
+  // Fail closed: a missing, malformed, or MCP-error result is never a
+  // passing gate. exitCode is null and isError true unless the payload
+  // carries an explicit exit code (or ok boolean).
   const texts = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text);
   const joined = texts.join('\n');
+  if (!result || result.isError) {
+    return { exitCode: null, output: joined, raw: null, isError: true };
+  }
   for (const text of texts) {
     try {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object') {
         const exitCode = parsed.exitCode ?? parsed.exit_code ?? parsed.code ?? (parsed.ok === true ? 0 : parsed.ok === false ? 1 : null);
+        if (exitCode === null) continue;
         const output = [parsed.stdout, parsed.stderr, parsed.output, parsed.result]
           .filter((v) => typeof v === 'string' && v.length)
           .join('');
-        return { exitCode, output: output || joined, raw: parsed, isError: Boolean(result?.isError) };
+        return { exitCode, output: output || joined, raw: parsed, isError: false };
       }
-    } catch { /* not JSON; fall through */ }
+    } catch { /* not JSON; fall through to fail-closed */ }
   }
-  return { exitCode: result?.isError ? 1 : 0, output: joined, raw: null, isError: Boolean(result?.isError) };
+  return { exitCode: null, output: joined, raw: null, isError: true };
 }
 
 export async function runGateInBox(transport, { runId, gate }) {
   const dirName = `.rig-run-${runId}`;
   const boxDir = `/workspace/${dirName}`;
-  await transport.initialize();
-  const mk = await transport.exec(`mkdir -p ${dirName}`, { timeoutMs: 15_000 });
-  if (mk.exitCode !== 0) throw new Error(`spore box mkdir failed: ${mk.output}`);
+  let res = null;
+  let error = null;
+  let created = false;
   try {
-    const res = await transport.exec(gate, { cwd: boxDir, timeoutMs: 15_000 });
-    return { ...res, boxDir };
-  } finally {
-    // Cleanup is verified by the caller through the returned flag; here we
-    // remove and check in one step so a failed cleanup is never silent.
+    await transport.initialize();
+    const mk = await transport.exec(`mkdir -p ${dirName}`, { timeoutMs: 15_000 });
+    if (mk.exitCode !== 0) throw new Error(`spore box mkdir failed: ${mk.output || 'no output'}`);
+    created = true;
+    res = await transport.exec(gate, { cwd: boxDir, timeoutMs: 15_000 });
+    if (res.isError || res.exitCode === null) {
+      error = `spore exec returned no usable exit code: ${res.output || 'empty result'}`;
+    }
+  } catch (e) {
+    error = String(e?.message || e);
   }
+  // Cleanup runs on every path once the directory may exist. Unknown
+  // cleanup (transport threw, or dir never confirmed created) is null,
+  // never true; a checked-but-present dir is false.
+  let cleanupVerified = null;
+  if (created) {
+    try {
+      const cleanup = await cleanupBoxDir(transport, boxDir);
+      cleanupVerified = cleanup.removed && cleanup.verified;
+    } catch {
+      cleanupVerified = null;
+    }
+  }
+  return {
+    exitCode: res?.exitCode ?? null,
+    output: res?.output ?? '',
+    boxDir,
+    cleanupVerified,
+    error,
+  };
 }
 
 export async function cleanupBoxDir(transport, boxDir) {

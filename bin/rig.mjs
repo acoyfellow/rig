@@ -11,7 +11,7 @@ import { createHash, generateKeyPairSync, sign, verify, randomUUID } from 'node:
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { guardCheck } from '../src/guard.mjs';
-import { createSporeTransport, runGateInBox, cleanupBoxDir } from '../src/spore.mjs';
+import { createSporeTransport, runGateInBox } from '../src/spore.mjs';
 
 export { guardCheck };
 
@@ -48,16 +48,24 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
   let output = '';
   let boxDir = null;
   let cleanupVerified = null;
+  let error = null;
 
   if (guard.decision === 'allow') {
     if (box || transport) {
       const spore = transport || createSporeTransport({ box });
-      const res = await runGateInBox(spore, { runId, gate });
-      exitCode = res.exitCode;
-      output = res.output;
-      boxDir = res.boxDir;
-      const cleanup = await cleanupBoxDir(spore, boxDir);
-      cleanupVerified = cleanup.removed && cleanup.verified;
+      try {
+        const res = await runGateInBox(spore, { runId, gate });
+        exitCode = res.exitCode;
+        output = res.output;
+        boxDir = res.boxDir;
+        cleanupVerified = res.cleanupVerified;
+        error = res.error ?? null;
+      } catch (e) {
+        // Even an unexpected transport throw still emits a receipt;
+        // cleanup is unknown (null), never claimed verified.
+        error = String(e?.message || e);
+        cleanupVerified = null;
+      }
     } else {
       boxDir = join(rigDir(), 'boxes', runId);
       mkdirSync(boxDir, { recursive: true });
@@ -78,7 +86,9 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
     guardReason: guard.reason,
     guardUs: guard.guardUs,
     exitCode,
-    passed: guard.decision === 'allow' && exitCode === 0,
+    error,
+    passed: guard.decision === 'allow' && exitCode === 0 && !error
+      && (!(box || transport) || cleanupVerified === true),
     outputHash: sha256(output),
     cleanupVerified,
     budgetTokens, costTokens: 0,
@@ -97,9 +107,13 @@ export async function rigRun({ name, gate, budgetTokens = 0, box = null, transpo
   return { receipt, receiptPath, boxDir, output };
 }
 
-export function verifyReceipt(receipt) {
+export function verifyReceipt(receipt, expectedPublicKeyPem = null) {
   const { signature, publicKeyPem, ...body } = receipt;
   if (!signature || !publicKeyPem) return false;
+  // Without a pinned key this proves integrity against the embedded key
+  // only, not identity: anyone can re-sign a tampered receipt with a
+  // fresh key. Pass expectedPublicKeyPem to bind a receipt to a rig.
+  if (expectedPublicKeyPem && expectedPublicKeyPem.trim() !== publicKeyPem.trim()) return false;
   return verify(null, Buffer.from(canonical(body)), publicKeyPem, Buffer.from(signature, 'base64'));
 }
 
@@ -117,9 +131,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(receipt.passed ? 0 : 1);
   } else if (command === 'verify') {
     const receipt = JSON.parse(readFileSync(rest[0], 'utf8'));
-    const ok = verifyReceipt(receipt);
-    console.log(ok ? 'receipt verified: signature binds task, gate, box, guard, exit code, and output hash'
-                   : 'receipt REJECTED: signature does not match contents');
+    const keyPath = flag('public-key');
+    const expected = keyPath ? readFileSync(keyPath, 'utf8') : null;
+    const ok = verifyReceipt(receipt, expected);
+    console.log(ok ? `receipt verified: signature binds task, gate, box, guard, exit code, and output hash${expected ? ', and the signing key matches the pinned public key' : ' (integrity only; pass --public-key to bind identity)'}`
+                   : 'receipt REJECTED: signature does not match contents or pinned key');
     process.exit(ok ? 0 : 1);
   } else {
     console.error('usage: rig run --name <task> --gate "<command>" [--box <spore-box>] [--budget-tokens N]\n       rig verify <receipt.json>');

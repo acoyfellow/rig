@@ -23,7 +23,7 @@ Live proof, 2026-12-11, box `muse-test`: passing gate `echo rig-live-ok` allowed
 
 ## Honest limits
 
-Cost is 0 because no model is called yet; the ledger records budget and duration, not dollars. The identity key is a local file, not a cell key with discovery and rotation. The Sundog guard is vendored at a pinned commit, not yet a published dependency. Box runs reuse an existing Spore box and clean up their directory; rig does not yet provision or destroy whole boxes. This proves the composition — Spore box, Sundog guard, signed receipt, ledger — not the full rig.
+Cost is 0 because no model is called yet; the ledger records budget and duration, not dollars. The identity key is a local file, not a cell key with discovery and rotation; `rig verify` proves receipt integrity against the embedded key, and identity only when you pin the expected key with `--public-key <file>`. A box run whose cleanup is not verified, or whose box reply carries no usable exit code, is recorded as not passed, never as a success. The Sundog guard is vendored at a pinned commit, not yet a published dependency. Box runs reuse an existing Spore box and clean up their directory; rig does not yet provision or destroy whole boxes. This proves the composition — Spore box, Sundog guard, signed receipt, ledger — not the full rig.
 
 ## Roadmap
 
